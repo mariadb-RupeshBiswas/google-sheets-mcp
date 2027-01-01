@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import os
+from types import SimpleNamespace
 from unittest.mock import MagicMock, patch
 
 import pytest
@@ -66,6 +67,19 @@ FAKE_BATCH_VALUES_RESPONSE = {
         },
     ],
 }
+
+
+@pytest.fixture()
+def clock(monkeypatch):
+    """A clock that only moves when the code sleeps, so retries do not wait."""
+    now = SimpleNamespace(seconds=0.0)
+
+    def sleep(seconds):
+        now.seconds += seconds
+
+    monkeypatch.setattr("time.sleep", sleep)
+    monkeypatch.setattr("time.monotonic", lambda: now.seconds)
+    return now
 
 
 @pytest.fixture()
