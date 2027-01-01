@@ -14,18 +14,19 @@ This file provides instructions for LLM agents using the `google-sheets` MCP ser
 
 ---
 
-## Available capabilities (8 tools + 1 resource)
+## Available capabilities (9 tools + 1 resource)
 
 | Tool | When to use |
 |---|---|
-| `get_spreadsheet_info` | First call — discover title, locale, and all tab names |
-| `list_sheets` | List all worksheet tabs with row/column counts |
+| `get_spreadsheet_info` | First call: title, locale, tab names, tables and named ranges |
+| `list_sheets` | List all worksheet tabs with size, type and hidden flag |
 | `read_sheet_as_records` | **Preferred** — get data as named dicts; easiest to reason about |
 | `read_sheet` | Get raw 2-D array for an entire tab |
 | `read_range` | Read a specific A1 range (e.g. `'Sheet1'!A1:D10`) |
 | `get_cell` | Read one cell by row/column number |
 | `find_in_spreadsheet` | Search for text across all or one tab |
 | `batch_read_ranges` | Fetch multiple ranges in one API call (efficient) |
+| `read_comments` | Read comment threads, their replies and the cells they are on |
 | `spreadsheet://{spreadsheet_id}/info` | Read a plain-text metadata summary when the MCP client supports templated resources |
 
 ---
@@ -58,6 +59,9 @@ User wants to search for something?
     
 User wants data from multiple tabs at once?
     → call batch_read_ranges(url, ["'Tab1'!A:Z", "'Tab2'!A:Z"])
+
+User asks what people commented, or what is still open?
+    → call read_comments(url)
 ```
 
 ---
@@ -90,6 +94,11 @@ Sheet names with spaces MUST be wrapped in single quotes in range notation:
 When using `read_sheet`, `read_sheet_as_records`, or `get_cell`, pass the title
 **without** quotes — the server wraps them automatically.
 
+### The tab in a pasted link
+
+A link ends in `gid=<number>`, which names the tab the user is looking at. Pass the **full link**
+and leave `sheet_title` empty, or give a range without a tab, and that tab is read.
+
 ### value_render_option
 
 - `FORMATTED_VALUE` (default) — use this for display values (e.g. `"$1,234.56"`)
@@ -103,13 +112,23 @@ When using `read_sheet`, `read_sheet_as_records`, or `get_cell`, pass the title
 ### `read_sheet_as_records` (best for LLMs)
 
 ```json
-[
-  {"id": "001", "name": "Item A", "category": "TypeX", "value": "100"},
-  {"id": "002", "name": "Item B", "category": "TypeY", "value": "200"}
-]
+{
+  "sheet_title": "Sheet1",
+  "header_row": 1,
+  "total_rows": 2400,
+  "next_offset": 1000,
+  "records": [
+    {"id": "001", "name": "Item A", "category": "TypeX", "value": "100"},
+    {"id": "002", "name": "Item B", "category": "TypeY", "value": "200"}
+  ]
+}
 ```
 
-Missing cells in a row are returned as `null`.
+- **`next_offset` is not null: there are more rows.** Call again with `offset=next_offset`. Never
+  total or count `records` before you have all pages.
+- **Names like `column_B`, `column_C`:** the real header is lower, below a title. Call again with
+  `header_row` set to that row.
+- Missing cells are `null`. A repeated column name gets `_2`.
 
 ### `read_sheet` / `read_range` (raw grid)
 
@@ -133,13 +152,36 @@ simply omit trailing empty cells.
 ### `find_in_spreadsheet`
 
 ```json
+{
+  "matches": [
+    {
+      "sheet_title": "Sheet1",
+      "row": 1,
+      "column": 1,
+      "a1_notation": "A1",
+      "matched_value": "id"
+    }
+  ],
+  "searched_tabs": ["Sheet1", "Sheet2"],
+  "skipped_tabs": ["Chart 1"],
+  "more_matches": false
+}
+```
+
+Say so when `skipped_tabs` is not empty or `more_matches` is true: the search did not see everything.
+
+### `read_comments`
+
+```json
 [
   {
     "sheet_title": "Sheet1",
-    "row": 1,
-    "column": 1,
-    "a1_notation": "A1",
-    "matched_value": "id"
+    "a1_range": "'Sheet1'!B5",
+    "quoted_text": "100",
+    "status": "OPEN",
+    "posts": [
+      {"author": "Alex", "created": "2026-10-01T09:00:00Z", "text": "Is this final?"}
+    ]
   }
 ]
 ```
@@ -151,11 +193,13 @@ simply omit trailing empty cells.
 | Error type | Meaning | What to tell user |
 |---|---|---|
 | `AuthError` | Missing, expired, or revoked ADC credentials | "Run: `gcloud auth login --enable-gdrive-access --update-adc`, then retry the request" |
-| `PermissionError` | No access to spreadsheet | "Make sure your Google account has Viewer access" |
+| `PermissionError` | No access to spreadsheet | "Make sure your Google account has Viewer access" (for comments: Commenter access) |
+| `ValueError: This is an Excel file` | The link opens an `.xlsx` file in Google Sheets | "Choose File > Save as Google Sheets and send me the new link" |
 | `FileNotFoundError` | Wrong spreadsheet ID | "Check the URL — the ID may be wrong" |
-| `LookupError: Sheet not found` | Wrong tab name | Call `list_sheets` to show available tab names |
+| `LookupError` | Wrong tab name or range, or the tab in the link was deleted | Call `list_sheets` to show available tab names |
+| `ValueError: ... has no cells to read` | The tab is a chart or connected data | Name the tab and its type |
 | `ValueError: row must be >= 1` | Invalid row/column | Rows and columns are 1-based, not 0-based |
-| `RuntimeError: rate limit` | Too many requests | Wait 30 seconds and retry |
+| `RuntimeError: rate limit` | Too many requests, retried already | Wait a minute and retry |
 
 If the user has just re-run `gcloud auth login --enable-gdrive-access --update-adc`, retry the
 tool call once before asking them to restart the editor. The server reloads updated ADC on the
@@ -170,6 +214,7 @@ next request.
 3. **Use `read_sheet_as_records`** instead of `read_sheet` when you need to reason about column values — it's much easier to work with named dicts than 2-D arrays
 4. **Use `find_in_spreadsheet` with `sheet_title`** to scope searches when you know which tab to look in — it avoids scanning all tabs
 5. **Set `max_rows`** on `read_sheet_as_records` if you only need a sample of data
+6. **Use the `a1_range` of a table or named range** from `get_spreadsheet_info` in `read_range`, instead of guessing where the data sits
 
 ---
 

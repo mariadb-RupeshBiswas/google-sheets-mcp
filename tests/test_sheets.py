@@ -178,7 +178,7 @@ class TestFindInSpreadsheet:
         with patch("g_sheet_mcp.sheets.build", return_value=mock_sheets_service):
             client = SheetsClient(mock_credentials)
 
-        results = client.find_in_spreadsheet(SAMPLE_SPREADSHEET_ID, "Alice")
+        results = client.find_in_spreadsheet(SAMPLE_SPREADSHEET_ID, "Alice").matches
         assert len(results) == 1
         assert results[0].matched_value == "Alice"
         assert results[0].row == 2
@@ -207,8 +207,8 @@ class TestFindInSpreadsheet:
         with patch("g_sheet_mcp.sheets.build", return_value=mock_sheets_service):
             client = SheetsClient(mock_credentials)
 
-        results = client.find_in_spreadsheet(SAMPLE_SPREADSHEET_ID, "hello", case_sensitive=False)
-        assert len(results) == 1
+        result = client.find_in_spreadsheet(SAMPLE_SPREADSHEET_ID, "hello", case_sensitive=False)
+        assert len(result.matches) == 1
 
 
 class TestBatchReadRanges:
@@ -277,10 +277,6 @@ class TestInputValidation:
     def test_empty_range_notation_raises(self, sheets_client):
         with pytest.raises(ValueError, match="non-empty"):
             sheets_client.read_range(SAMPLE_SPREADSHEET_ID, "")
-
-    def test_empty_sheet_title_raises(self, sheets_client):
-        with pytest.raises(ValueError, match="non-empty"):
-            sheets_client.read_sheet(SAMPLE_SPREADSHEET_ID, "")
 
     def test_get_cell_row_zero_raises(self, sheets_client):
         with pytest.raises(ValueError, match="row must be >= 1"):
@@ -365,7 +361,7 @@ class TestReadSheetAsRecords:
         with patch("g_sheet_mcp.sheets.build", return_value=mock_sheets_service):
             client = SheetsClient(mock_credentials)
 
-        records = client.read_sheet_as_records(SAMPLE_SPREADSHEET_ID, "Sheet1")
+        records = client.read_sheet_as_records(SAMPLE_SPREADSHEET_ID, "Sheet1").records
         assert len(records) == 2
         assert records[0] == {"Name": "Alice", "Age": "30", "City": "New York"}
         assert records[1] == {"Name": "Bob", "Age": "25", "City": "London"}
@@ -381,7 +377,7 @@ class TestReadSheetAsRecords:
         with patch("g_sheet_mcp.sheets.build", return_value=mock_sheets_service):
             client = SheetsClient(mock_credentials)
 
-        records = client.read_sheet_as_records(SAMPLE_SPREADSHEET_ID, "Sheet1")
+        records = client.read_sheet_as_records(SAMPLE_SPREADSHEET_ID, "Sheet1").records
         assert records[0] == {"A": "x", "B": None, "C": None}
 
     def test_empty_sheet_returns_empty_list(self, mock_credentials, mock_sheets_service):
@@ -391,7 +387,7 @@ class TestReadSheetAsRecords:
         with patch("g_sheet_mcp.sheets.build", return_value=mock_sheets_service):
             client = SheetsClient(mock_credentials)
 
-        records = client.read_sheet_as_records(SAMPLE_SPREADSHEET_ID, "Sheet1")
+        records = client.read_sheet_as_records(SAMPLE_SPREADSHEET_ID, "Sheet1").records
         assert records == []
 
     def test_max_rows_respected(self, mock_credentials, mock_sheets_service):
@@ -402,8 +398,8 @@ class TestReadSheetAsRecords:
         with patch("g_sheet_mcp.sheets.build", return_value=mock_sheets_service):
             client = SheetsClient(mock_credentials)
 
-        records = client.read_sheet_as_records(SAMPLE_SPREADSHEET_ID, "Sheet1", max_rows=3)
-        assert len(records) == 3
+        result = client.read_sheet_as_records(SAMPLE_SPREADSHEET_ID, "Sheet1", max_rows=3)
+        assert len(result.records) == 3
 
     def test_zero_max_rows_raises(self, mock_credentials, mock_sheets_service):
         with patch("g_sheet_mcp.sheets.build", return_value=mock_sheets_service):

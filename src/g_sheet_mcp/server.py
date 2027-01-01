@@ -16,9 +16,10 @@ import sys
 from typing import Any
 
 from mcp.server.fastmcp import FastMCP
+from mcp.types import ToolAnnotations
 
 from g_sheet_mcp.auth import AuthError, credentials_fingerprint, get_credentials
-from g_sheet_mcp.sheets import SheetsClient, _client_lock, spreadsheet_id_from_url
+from g_sheet_mcp.sheets import SheetsClient, _client_lock
 
 logging.basicConfig(
     level=logging.WARNING,
@@ -30,8 +31,9 @@ logger = logging.getLogger(__name__)
 mcp = FastMCP(
     name="google-sheets",
     instructions=(
-        "A read-only Google Sheets MCP server with 8 tools and 1 metadata resource.  "
+        "Read-only access to Google Sheets: cells, tables, named ranges and comments.  "
         "All tools accept either a full Google Sheets URL or a bare spreadsheet ID.  "
+        "Pass the full URL when you have it: its gid names the tab the user is looking at.  "
         "Authentication uses Application Default Credentials – run "
         "`gcloud auth login --enable-gdrive-access --update-adc` once before use.  "
         "A templated resource is also available at `spreadsheet://<spreadsheet_id>/info`."
@@ -64,32 +66,31 @@ def _get_client() -> SheetsClient:
     return _client
 
 
-def _resolve_id(spreadsheet_id_or_url: str) -> str:
-    """Accept either a URL or a bare ID and return just the ID."""
-    return spreadsheet_id_from_url(spreadsheet_id_or_url)
-
-
 # ---------------------------------------------------------------------------
 # MCP Tools
 # ---------------------------------------------------------------------------
 
+READ_ONLY = ToolAnnotations(readOnlyHint=True)
 
-@mcp.tool()
+
+@mcp.tool(annotations=READ_ONLY)
 def get_spreadsheet_info(spreadsheet_id_or_url: str) -> dict[str, Any]:
-    """Return metadata about a Google Spreadsheet: title, locale, timezone, and all sheet tabs.
+    """Return a spreadsheet's title, locale, timezone, tabs, tables and named ranges.
+
+    Call this first on an unknown spreadsheet.  Tables and named ranges come with a full
+    range (``'Tab'!A1:D20``) that read_range and batch_read_ranges accept as is.
 
     Args:
         spreadsheet_id_or_url: Full Google Sheets URL *or* bare spreadsheet ID.
 
     Returns:
-        Dictionary with spreadsheet metadata and list of worksheets.
+        Dictionary with spreadsheet metadata, ``sheets``, ``tables`` and ``named_ranges``.
     """
-    sid = _resolve_id(spreadsheet_id_or_url)
-    info = _get_client().get_spreadsheet_info(sid)
+    info = _get_client().get_spreadsheet_info(spreadsheet_id_or_url)
     return info.model_dump()
 
 
-@mcp.tool()
+@mcp.tool(annotations=READ_ONLY)
 def list_sheets(spreadsheet_id_or_url: str) -> list[dict[str, Any]]:
     """List all worksheet tabs in a spreadsheet with their properties.
 
@@ -97,14 +98,14 @@ def list_sheets(spreadsheet_id_or_url: str) -> list[dict[str, Any]]:
         spreadsheet_id_or_url: Full Google Sheets URL *or* bare spreadsheet ID.
 
     Returns:
-        List of sheet property dicts (sheet_id, title, index, row_count, column_count).
+        List of sheet property dicts (sheet_id, title, index, sheet_type, row_count,
+        column_count, hidden).  Only sheet_type GRID has cells to read.
     """
-    sid = _resolve_id(spreadsheet_id_or_url)
-    info = _get_client().get_spreadsheet_info(sid)
+    info = _get_client().get_spreadsheet_info(spreadsheet_id_or_url)
     return [s.model_dump() for s in info.sheets]
 
 
-@mcp.tool()
+@mcp.tool(annotations=READ_ONLY)
 def read_range(
     spreadsheet_id_or_url: str,
     range_notation: str,
@@ -114,8 +115,9 @@ def read_range(
 
     Args:
         spreadsheet_id_or_url: Full Google Sheets URL *or* bare spreadsheet ID.
-        range_notation: A1 range such as ``Sheet1!A1:D10`` or just ``A1:D10``.
-            To target a named sheet use ``'My Sheet'!A:Z``.
+        range_notation: A1 range such as ``Sheet1!A1:D10``, ``'My Sheet'!A:Z`` or a named
+            range.  ``A1:D10`` without a tab reads the tab the URL points at (its gid),
+            or the first visible tab when the URL names none.
         value_render_option: How values are rendered.
             - ``FORMATTED_VALUE`` (default): as displayed in the browser.
             - ``UNFORMATTED_VALUE``: raw numeric value.
@@ -124,41 +126,40 @@ def read_range(
     Returns:
         Dict with range metadata and ``values`` (2-D list of strings/numbers).
     """
-    sid = _resolve_id(spreadsheet_id_or_url)
     result = _get_client().read_range(
-        spreadsheet_id=sid,
+        spreadsheet_id=spreadsheet_id_or_url,
         range_notation=range_notation,
         value_render_option=value_render_option,
     )
     return result.model_dump()
 
 
-@mcp.tool()
+@mcp.tool(annotations=READ_ONLY)
 def read_sheet(
     spreadsheet_id_or_url: str,
-    sheet_title: str,
+    sheet_title: str = "",
     value_render_option: str = "FORMATTED_VALUE",
 ) -> dict[str, Any]:
-    """Read all data from a named worksheet (tab).
+    """Read all data from one worksheet (tab).
 
     Args:
         spreadsheet_id_or_url: Full Google Sheets URL *or* bare spreadsheet ID.
-        sheet_title: Exact tab name, e.g. ``Sheet1`` or ``Budget 2025``.
+        sheet_title: Exact tab name, e.g. ``Sheet1`` or ``Budget 2025``.  Leave empty to
+            read the tab the URL points at (its gid), or the first visible tab.
         value_render_option: FORMATTED_VALUE (default), UNFORMATTED_VALUE, or FORMULA.
 
     Returns:
         Dict with sheet metadata and ``values`` (2-D list of cell values).
     """
-    sid = _resolve_id(spreadsheet_id_or_url)
     result = _get_client().read_sheet(
-        spreadsheet_id=sid,
+        spreadsheet_id=spreadsheet_id_or_url,
         sheet_title=sheet_title,
         value_render_option=value_render_option,
     )
     return result.model_dump()
 
 
-@mcp.tool()
+@mcp.tool(annotations=READ_ONLY)
 def get_cell(
     spreadsheet_id_or_url: str,
     sheet_title: str,
@@ -170,7 +171,7 @@ def get_cell(
 
     Args:
         spreadsheet_id_or_url: Full Google Sheets URL *or* bare spreadsheet ID.
-        sheet_title: Exact tab name.
+        sheet_title: Exact tab name, or empty for the tab the URL points at (its gid).
         row: 1-based row number (row 1 is the first row).
         column: 1-based column number (column 1 = A, 2 = B, …).
         value_render_option: FORMATTED_VALUE (default), UNFORMATTED_VALUE, or FORMULA.
@@ -178,9 +179,8 @@ def get_cell(
     Returns:
         Dict with the cell's row, column, A1 notation, and value.
     """
-    sid = _resolve_id(spreadsheet_id_or_url)
     result = _get_client().get_cell(
-        spreadsheet_id=sid,
+        spreadsheet_id=spreadsheet_id_or_url,
         sheet_title=sheet_title,
         row=row,
         column=column,
@@ -189,14 +189,14 @@ def get_cell(
     return result.model_dump()
 
 
-@mcp.tool()
+@mcp.tool(annotations=READ_ONLY)
 def find_in_spreadsheet(
     spreadsheet_id_or_url: str,
     query: str,
     sheet_title: str = "",
     case_sensitive: bool = False,
     max_results: int = 50,
-) -> list[dict[str, Any]]:
+) -> dict[str, Any]:
     """Search all cells in a spreadsheet for a substring match.
 
     Args:
@@ -207,26 +207,29 @@ def find_in_spreadsheet(
         max_results: Cap on the number of matching cells returned (default 50).
 
     Returns:
-        List of matching cell dicts with sheet_title, row, column, a1_notation, matched_value.
+        Dict with ``matches`` (sheet_title, row, column, a1_notation, matched_value),
+        ``searched_tabs``, ``skipped_tabs`` (chart and connected-data tabs, which cannot be
+        searched) and ``more_matches`` (true when it stopped at max_results).
     """
-    sid = _resolve_id(spreadsheet_id_or_url)
-    results = _get_client().find_in_spreadsheet(
-        spreadsheet_id=sid,
+    result = _get_client().find_in_spreadsheet(
+        spreadsheet_id=spreadsheet_id_or_url,
         query=query,
         sheet_title=sheet_title,
         case_sensitive=case_sensitive,
         max_results=max_results,
     )
-    return [r.model_dump() for r in results]
+    return result.model_dump()
 
 
-@mcp.tool()
+@mcp.tool(annotations=READ_ONLY)
 def read_sheet_as_records(
     spreadsheet_id_or_url: str,
-    sheet_title: str,
+    sheet_title: str = "",
     value_render_option: str = "FORMATTED_VALUE",
     max_rows: int = 1000,
-) -> list[dict[str, Any]]:
+    header_row: int = 1,
+    offset: int = 0,
+) -> dict[str, Any]:
     """Read a worksheet and return each row as a dict keyed by the header row.
 
     This is the most LLM-friendly format — instead of a 2-D array you get a
@@ -234,24 +237,60 @@ def read_sheet_as_records(
 
     Args:
         spreadsheet_id_or_url: Full Google Sheets URL *or* bare spreadsheet ID.
-        sheet_title: Exact tab name.  The first row is treated as column headers.
+        sheet_title: Exact tab name.  Leave empty to read the tab the URL points at
+            (its gid), or the first visible tab.
         value_render_option: FORMATTED_VALUE (default), UNFORMATTED_VALUE, or FORMULA.
         max_rows: Safety cap on data rows returned (default 1000, max 10000).
+        header_row: Row that holds the column names (default 1).  If most names come back
+            as ``column_B``, ``column_C``, the real header is lower: call again with its row.
+        offset: Data rows to skip.  Pass ``next_offset`` from the last answer to go on.
 
     Returns:
-        List of dicts ``[{"col_a": val, "col_b": val, ...}, ...]``.
-        Missing cells in a row are represented as ``null``.
+        Dict with ``records`` (``[{"col_a": val, "col_b": val, ...}, ...]``), ``total_rows``
+        and ``next_offset``.  When ``next_offset`` is not null there are more rows, so do not
+        add up ``records`` as if they were all.  Missing cells are ``null``.  A repeated column
+        name gets ``_2``, a blank one becomes ``column_<letter>``.
     """
-    sid = _resolve_id(spreadsheet_id_or_url)
-    return _get_client().read_sheet_as_records(
-        spreadsheet_id=sid,
+    result = _get_client().read_sheet_as_records(
+        spreadsheet_id=spreadsheet_id_or_url,
         sheet_title=sheet_title,
         value_render_option=value_render_option,
         max_rows=min(max_rows, 10000),
+        header_row=header_row,
+        offset=offset,
     )
+    return result.model_dump()
 
 
-@mcp.tool()
+@mcp.tool(annotations=READ_ONLY)
+def read_comments(
+    spreadsheet_id_or_url: str,
+    sheet_title: str = "",
+    include_resolved: bool = False,
+) -> list[dict[str, Any]]:
+    """Read the comment threads of a spreadsheet, with replies and the cell each one is on.
+
+    Needs at least Commenter access; Google refuses this with view-only access.
+    Cell notes (Insert > Note) are not comments and are not returned.
+
+    Args:
+        spreadsheet_id_or_url: Full Google Sheets URL *or* bare spreadsheet ID.
+        sheet_title: If non-empty, only threads on this tab.
+        include_resolved: Also return resolved threads (default False).
+
+    Returns:
+        List of thread dicts: sheet_title, a1_range, quoted_text, status and ``posts``
+        (author, created, text), oldest first.
+    """
+    threads = _get_client().read_comments(
+        spreadsheet_id=spreadsheet_id_or_url,
+        sheet_title=sheet_title,
+        include_resolved=include_resolved,
+    )
+    return [t.model_dump() for t in threads]
+
+
+@mcp.tool(annotations=READ_ONLY)
 def batch_read_ranges(
     spreadsheet_id_or_url: str,
     ranges: list[str],
@@ -267,9 +306,8 @@ def batch_read_ranges(
     Returns:
         List of RangeData dicts in the same order as the input ranges.
     """
-    sid = _resolve_id(spreadsheet_id_or_url)
     results = _get_client().batch_read_ranges(
-        spreadsheet_id=sid,
+        spreadsheet_id=spreadsheet_id_or_url,
         ranges=ranges,
         value_render_option=value_render_option,
     )

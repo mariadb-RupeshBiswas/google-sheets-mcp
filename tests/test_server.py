@@ -134,9 +134,8 @@ class TestFindInSpreadsheetTool:
         with patch.object(srv, "_get_client", return_value=client):
             from g_sheet_mcp.server import find_in_spreadsheet
 
-            results = find_in_spreadsheet(SAMPLE_SPREADSHEET_ID, "hello")
-        assert len(results) == 1
-        assert results[0]["matched_value"] == "hello"
+            result = find_in_spreadsheet(SAMPLE_SPREADSHEET_ID, "hello")
+        assert [m["matched_value"] for m in result["matches"]] == ["hello"]
 
 
 class TestBatchReadRangesTool:
@@ -147,16 +146,13 @@ class TestBatchReadRangesTool:
         assert len(results) == 2
 
 
-class TestResolveId:
-    def test_url_resolved(self):
-        from g_sheet_mcp.server import _resolve_id
+class TestToolList:
+    async def test_every_tool_says_it_only_reads(self):
+        from g_sheet_mcp.server import mcp
 
-        assert _resolve_id(SAMPLE_SPREADSHEET_URL) == SAMPLE_SPREADSHEET_ID
-
-    def test_bare_id_passthrough(self):
-        from g_sheet_mcp.server import _resolve_id
-
-        assert _resolve_id(SAMPLE_SPREADSHEET_ID) == SAMPLE_SPREADSHEET_ID
+        tools = await mcp.list_tools()
+        assert "read_comments" in {t.name for t in tools}
+        assert [t.name for t in tools if not (t.annotations and t.annotations.readOnlyHint)] == []
 
 
 class TestGetClientCache:

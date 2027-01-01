@@ -1,6 +1,30 @@
 # Changelog
 
-## [Unreleased]
+## [0.2.0] - 1 Jan 2027
+
+### Added
+- `read_comments`: comment threads with replies, status and the cell they are on. Uses the comments support that the Sheets API got on 30 Sep 2026; the existing read-only scopes are enough
+- `get_spreadsheet_info` also returns tables (with column types) and named ranges, each with a range that `read_range` accepts as is
+- `hidden` flag on every tab
+- `read_sheet_as_records`: `header_row` for sheets with a title above the header, and `offset` to read on
+- `readOnlyHint` on every tool, so MCP clients can tell that nothing writes
+
+### Changed
+- `read_sheet_as_records` returns an object with `records`, `total_rows` and `next_offset`. It used to return a bare list, and a list cut at `max_rows` looked complete
+- `find_in_spreadsheet` returns an object with `matches`, `searched_tabs`, `skipped_tabs` and `more_matches`
+- `sheet_title` is optional in `read_sheet` and `read_sheet_as_records`
+- `get_spreadsheet_info` and `list_sheets` ask Google only for the fields they return
+- Oldest supported versions: `google-api-python-client` 2.201.0 (first one that knows comments) and `mcp` 1.23.0 (older ones no longer start with the current pydantic)
+
+### Fixed
+- A range without a tab name now reads the tab in the pasted link. It silently read the first tab
+- `read_sheet_as_records` no longer loses columns: repeated names get `_2`, blank names become `column_<letter>`, cells beyond the header are kept
+- Search no longer fails when the spreadsheet has a chart or connected-data tab
+- Rate limits and server errors are retried with growing pauses. A used-up quota is no longer reported as "Access denied", and real access errors repeat what Google said
+- A link to an Excel file now says so and how to convert it
+- `__version__` matches the package version again
+
+## Earlier releases (0.1.0 to 0.1.3)
 
 ### Security
 - Lockfile: `mcp` SDK and the CA certificate bundle bumped to their patched releases for published security advisories.

@@ -18,12 +18,12 @@ info = get_spreadsheet_info("https://docs.google.com/spreadsheets/d/EXAMPLE_SPRE
 # → title: "My Data", tabs: ["Sheet1", "Sheet2", "Sheet3"]
 
 # Step 2: read the first tab as records
-records = read_sheet_as_records(
+result = read_sheet_as_records(
     "https://docs.google.com/spreadsheets/d/EXAMPLE_SPREADSHEET_ID/edit",
     "Sheet1",
     max_rows=5
 )
-# → [{"id": "001", "name": "Item A", "value": "100"}, ...]
+# → {"records": [{"id": "001", "name": "Item A", "value": "100"}, ...], "total_rows": 120, "next_offset": 5}
 ```
 
 **Agent response:** "This spreadsheet is called 'My Data' and has 3 tabs. Sheet1 contains records with columns like id, name, and value."
@@ -55,7 +55,8 @@ results = find_in_spreadsheet(
     sheet_title="Sheet1",
     case_sensitive=False
 )
-# → [{"sheet_title": "Sheet1", "row": 2, "column": 4, "a1_notation": "D2", "matched_value": "Complete"}]
+# → {"matches": [{"sheet_title": "Sheet1", "row": 2, "column": 4, "a1_notation": "D2", "matched_value": "Complete"}],
+#    "searched_tabs": ["Sheet1"], "skipped_tabs": [], "more_matches": false}
 ```
 
 ---
@@ -119,11 +120,23 @@ cell = get_cell(
 ```python
 # Attempt read
 try:
-    records = read_sheet_as_records(spreadsheet_id, "Summary")
+    result = read_sheet_as_records(spreadsheet_id, "Summary")
 except LookupError:
     # Fall back: show available tabs
     sheets = list_sheets(spreadsheet_id)
     # → "I couldn't find a 'Summary' tab. Available tabs are: Sheet1, Sheet2, Sheet3"
+```
+
+---
+
+## Example 8: Open comments
+
+**User:** "What is still open in this sheet?"
+
+```python
+threads = read_comments("https://docs.google.com/spreadsheets/d/EXAMPLE_SPREADSHEET_ID/edit")
+# → [{"a1_range": "'Sheet1'!B5", "quoted_text": "100", "status": "OPEN",
+#     "posts": [{"author": "Alex", "text": "Is this final?", ...}]}]
 ```
 
 ---
@@ -137,10 +150,10 @@ except LookupError:
 info = get_spreadsheet_info(url)
 
 # 2. Read the relevant tab
-records = read_sheet_as_records(url, info.sheets[0].title)
+result = read_sheet_as_records(url, info["sheets"][0]["title"])
 
 # 3. Filter in-memory (Python/agent logic)
-completed = [r for r in records if r.get("status") == "Complete"]
+completed = [r for r in result["records"] if r.get("status") == "Complete"]
 
 # 4. Present
 "Found 3 completed items: ..."

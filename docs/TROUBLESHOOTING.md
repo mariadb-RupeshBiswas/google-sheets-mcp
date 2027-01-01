@@ -69,23 +69,35 @@ https://docs.google.com/spreadsheets/d/THIS_IS_THE_ID/edit
 
 **Fix:** Pass the full URL or just the ID string.
 
-### `ValueError: sheet_title must be a non-empty string`
+### `ValueError: This is an Excel file, not a Google Sheet`
 
-**Cause:** Empty string passed as the sheet tab name.
+**Cause:** The link opens an `.xlsx` file in Google Sheets. Google's Sheets API cannot read those.
 
-**Fix:** Use the exact tab name, e.g. `Sheet1` or `Example Sheet 1`.
+**Fix:** In Google Sheets choose **File > Save as Google Sheets** and use the link of the new file.
 
-### `LookupError: Sheet '...' not found`
+### `LookupError: Sheet '...' not found` or `Unable to parse range`
 
-**Cause:** The specified `sheet_title` does not match any tab in the spreadsheet (case-sensitive).
+**Cause:** The tab name does not match any tab in the spreadsheet (case-sensitive), or the range is misspelled.
 
 **Fix:** Call `list_sheets` first to see available tab names, then use the exact name.
 
+### `LookupError: The tab in this link (gid=...) no longer exists`
+
+**Cause:** The tab was deleted after the link was copied.
+
+**Fix:** Pick one of the tabs named in the message, or copy the link again.
+
+### `ValueError: Tab '...' is of type OBJECT and has no cells to read`
+
+**Cause:** The tab is a chart (`OBJECT`) or connected data (`DATA_SOURCE`). Google returns no cells for those.
+
+**Fix:** Read the tab that holds the data behind it.
+
 ### `RuntimeError: Google Sheets API rate limit exceeded`
 
-**Cause:** Too many requests in a short period (429 from the API).
+**Cause:** Too many requests in a short period. The server already waited and tried four times.
 
-**Fix:** Wait 30–60 seconds and try again. If this happens frequently, add delays between batch calls.
+**Fix:** Wait a minute and try again. If this happens frequently, use `batch_read_ranges`, which reads many ranges in one request.
 
 ---
 

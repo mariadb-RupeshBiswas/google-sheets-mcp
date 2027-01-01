@@ -150,9 +150,7 @@ class TestGetCell:
 
     def test_out_of_range_cell_raises_error(self, client, spreadsheet_info):
         first_sheet = spreadsheet_info.sheets[0].title
-        from googleapiclient.errors import HttpError
-
-        with pytest.raises(HttpError, match="exceeds grid limits"):
+        with pytest.raises(LookupError, match="exceeds grid limits"):
             client.get_cell(SAMPLE_ID, first_sheet, row=999, column=999)
 
 
@@ -164,7 +162,7 @@ class TestGetCell:
 class TestReadSheetAsRecords:
     def test_returns_list_of_dicts(self, client, spreadsheet_info):
         first_sheet = spreadsheet_info.sheets[0].title
-        records = client.read_sheet_as_records(SAMPLE_ID, first_sheet)
+        records = client.read_sheet_as_records(SAMPLE_ID, first_sheet).records
         print(f"\nrecords count: {len(records)}")
         assert isinstance(records, list)
         if len(records) >= 1:
@@ -174,7 +172,7 @@ class TestReadSheetAsRecords:
 
     def test_all_records_have_same_keys(self, client, spreadsheet_info):
         first_sheet = spreadsheet_info.sheets[0].title
-        records = client.read_sheet_as_records(SAMPLE_ID, first_sheet)
+        records = client.read_sheet_as_records(SAMPLE_ID, first_sheet).records
         if len(records) > 1:
             keys0 = set(records[0].keys())
             for rec in records[1:]:
@@ -182,12 +180,12 @@ class TestReadSheetAsRecords:
 
     def test_max_rows_respected(self, client, spreadsheet_info):
         first_sheet = spreadsheet_info.sheets[0].title
-        records = client.read_sheet_as_records(SAMPLE_ID, first_sheet, max_rows=1)
+        records = client.read_sheet_as_records(SAMPLE_ID, first_sheet, max_rows=1).records
         assert len(records) <= 1
 
     def test_works_on_all_tabs(self, client, spreadsheet_info):
         for sheet in spreadsheet_info.sheets:
-            records = client.read_sheet_as_records(SAMPLE_ID, sheet.title, max_rows=1)
+            records = client.read_sheet_as_records(SAMPLE_ID, sheet.title, max_rows=1).records
             assert isinstance(records, list)
             print(f"\n  '{sheet.title}' → {len(records)} records")
 
@@ -231,7 +229,7 @@ class TestFindInSpreadsheet:
             search_value = data.values[0][0]
             results = client.find_in_spreadsheet(
                 SAMPLE_ID, str(search_value), sheet_title=first_sheet
-            )
+            ).matches
             assert len(results) >= 1
 
     def test_find_case_insensitive(self, client, spreadsheet_info):
@@ -241,7 +239,7 @@ class TestFindInSpreadsheet:
             search_value = str(data.values[0][0]).upper()
             results = client.find_in_spreadsheet(
                 SAMPLE_ID, search_value, sheet_title=first_sheet, case_sensitive=False
-            )
+            ).matches
             # May or may not find depending on data, but shouldn't error
             assert isinstance(results, list)
 
@@ -249,7 +247,7 @@ class TestFindInSpreadsheet:
         first_sheet = spreadsheet_info.sheets[0].title
         results = client.find_in_spreadsheet(
             SAMPLE_ID, "ZZZNOMATCH_XYZ_123456", sheet_title=first_sheet
-        )
+        ).matches
         assert results == []
 
     def test_find_unknown_sheet_raises(self, client):

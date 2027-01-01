@@ -17,17 +17,21 @@ All examples in this repo are generic and sanitized for public release.
 
 | MCP Tool | Description |
 |---|---|
-| `get_spreadsheet_info` | Title, locale, timezone, and all sheet tab metadata |
-| `list_sheets` | List every worksheet tab with row/column dimensions |
-| `read_range` | Read an A1-notation range (e.g. `'Sheet1'!A1:D10`) |
+| `get_spreadsheet_info` | Title, locale, timezone, all tabs, tables and named ranges |
+| `list_sheets` | List every worksheet tab with its size, type and hidden flag |
+| `read_range` | Read an A1-notation range (e.g. `'Sheet1'!A1:D10`) or a named range |
 | `read_sheet` | Read an entire worksheet by tab name (spaces in name handled automatically) |
-| `read_sheet_as_records` | **Best for LLMs** — returns rows as `[{"col": val, ...}]` dicts |
+| `read_sheet_as_records` | **Best for LLMs**: rows as `{"col": val, ...}` dicts, and a clear sign when there are more rows |
 | `get_cell` | Read a single cell by 1-based row/column index |
-| `find_in_spreadsheet` | Substring search across all cells (with optional sheet filter) |
+| `find_in_spreadsheet` | Substring search across all cells, and the names of tabs it could not search |
 | `batch_read_ranges` | Read multiple ranges in one API call |
+| `read_comments` | Comment threads with replies, status and the cell they are on |
 
 Both **full Google Sheets URLs** and **bare spreadsheet IDs** are accepted by all tools.  
-Sheet names with **spaces** (e.g. `Example Sheet 1`) are quoted automatically.
+Sheet names with **spaces** (e.g. `Example Sheet 1`) are quoted automatically.  
+A pasted link is enough: when you name no tab, the tab **in the link** (its `gid`) is read.
+
+Every tool carries the MCP `readOnlyHint`, so clients can tell that nothing here writes.
 
 ---
 
@@ -228,6 +232,10 @@ Find all cells containing "invoice" in the spreadsheet
 Read columns A through D from every tab in that spreadsheet
 ```
 
+```
+Which comments in that spreadsheet are still open, and on which cells?
+```
+
 ---
 
 ## 🧰 Available MCP Tools — Reference
@@ -235,19 +243,21 @@ Read columns A through D from every tab in that spreadsheet
 ### `get_spreadsheet_info`
 ```
 spreadsheet_id_or_url: str       # Full URL or bare spreadsheet ID
-→ { spreadsheet_id, title, locale, time_zone, sheets: [SheetProperties, ...] }
+→ { spreadsheet_id, title, locale, time_zone, sheets: [SheetProperties, ...],
+    tables: [{ name, a1_range, columns: [{ name, type }, ...] }, ...],
+    named_ranges: [{ name, a1_range }, ...] }
 ```
 
 ### `list_sheets`
 ```
 spreadsheet_id_or_url: str
-→ [{ sheet_id, title, index, sheet_type, row_count, column_count }, ...]
+→ [{ sheet_id, title, index, sheet_type, row_count, column_count, hidden }, ...]
 ```
 
 ### `read_range`
 ```
 spreadsheet_id_or_url: str
-range_notation: str              # e.g. "'Sheet1'!A1:D10" or "A1:D10"
+range_notation: str              # "'Sheet1'!A1:D10", "A1:D10" (tab of the link) or a named range
 value_render_option: str         # FORMATTED_VALUE* | UNFORMATTED_VALUE | FORMULA
 → { sheet_title, range_notation, row_count, column_count, values: [[...], ...] }
 ```
@@ -255,7 +265,7 @@ value_render_option: str         # FORMATTED_VALUE* | UNFORMATTED_VALUE | FORMUL
 ### `read_sheet`
 ```
 spreadsheet_id_or_url: str
-sheet_title: str                 # Exact tab name (spaces OK — quoted automatically)
+sheet_title: str                 # Exact tab name, "" = tab of the link, else the first visible tab
 value_render_option: str
 → same as read_range
 ```
@@ -263,11 +273,15 @@ value_render_option: str
 ### `read_sheet_as_records`  ★ LLM-friendly
 ```
 spreadsheet_id_or_url: str
-sheet_title: str                 # First row is used as column headers
+sheet_title: str                 # Exact tab name, "" = tab of the link, else the first visible tab
 value_render_option: str
-max_rows: int                    # Safety cap, default 1000
-→ [{"col_a": val, "col_b": val, ...}, ...]  — missing cells → null
+max_rows: int                    # Safety cap, default 1000, at most 10000
+header_row: int                  # Row with the column names, default 1
+offset: int                      # Data rows to skip, default 0
+→ { sheet_title, header_row, total_rows, next_offset, records: [{"col_a": val, ...}, ...] }
 ```
+`next_offset` is null on the last page. Missing cells are null. A repeated column name gets `_2`,
+a blank one becomes `column_<letter>`, so no column is lost.
 
 ### `get_cell`
 ```
@@ -286,16 +300,28 @@ query: str                       # Non-empty search string
 sheet_title: str                 # "" = search all sheets
 case_sensitive: bool             # default False
 max_results: int                 # default 50, capped at 500
-→ [{ sheet_title, row, column, a1_notation, matched_value }, ...]
+→ { matches: [{ sheet_title, row, column, a1_notation, matched_value }, ...],
+    searched_tabs, skipped_tabs, more_matches }
 ```
+Chart and connected-data tabs have no cells in the API. They are listed in `skipped_tabs`.
 
 ### `batch_read_ranges`
 ```
 spreadsheet_id_or_url: str
 ranges: list[str]                # e.g. ["'Sheet1'!A1:B5", "'Sheet2'!C1:C10"]
 value_render_option: str
-→ [RangeData, ...]               — same order as input ranges
+→ [RangeData, ...]               # same order as input ranges
 ```
+
+### `read_comments`
+```
+spreadsheet_id_or_url: str
+sheet_title: str                 # "" = all tabs
+include_resolved: bool           # default False
+→ [{ sheet_title, a1_range, quoted_text, status, posts: [{ author, created, text }, ...] }, ...]
+```
+Needs at least Commenter access on the spreadsheet; Google refuses this with view-only access.
+Cell notes (Insert > Note) are not comments and are not returned.
 
 ---
 
@@ -342,7 +368,7 @@ google-sheets-mcp/
 │   ├── auth.py        # ADC credential loading + auto-auth flow
 │   ├── models.py      # Pydantic models for all API responses
 │   ├── sheets.py      # Google Sheets API v4 wrapper (SheetsClient)
-│   └── server.py      # FastMCP server — 8 tools + 1 resource
+│   └── server.py      # FastMCP server: 9 tools + 1 resource
 ├── tests/
 │   ├── conftest.py         # Shared fixtures + mock API responses
 │   ├── test_auth.py        # Auth unit tests
