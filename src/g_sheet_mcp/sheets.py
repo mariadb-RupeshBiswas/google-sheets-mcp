@@ -36,7 +36,10 @@ logger = logging.getLogger(__name__)
 _SPREADSHEET_ID_RE = re.compile(r"/spreadsheets/d/([a-zA-Z0-9_-]+)")
 
 _GID_RE = re.compile(r"[?#&]gid=(\d+)")
-_A1_RE = re.compile(r"\$?[A-Za-z]{0,3}\$?\d*(:\$?[A-Za-z]{0,3}\$?\d*)?")
+# a cell (B3) or two ends (A1:C9, A:C, 2:5); a bare word or number is a tab or named range
+_A1_RE = re.compile(
+    r"\$?[A-Za-z]{1,3}\$?\d+|\$?[A-Za-z]{0,3}\$?\d*:\$?[A-Za-z]{0,3}\$?\d*"
+)
 
 _VALID_RENDER_OPTIONS = frozenset({"FORMATTED_VALUE", "UNFORMATTED_VALUE", "FORMULA"})
 
@@ -94,8 +97,7 @@ def _a1_range(sheet_title: str, grid: dict[str, int]) -> str:
 
 def _is_plain_a1(range_notation: str) -> bool:
     """True for A1, A:C or 2:5, false for a range with a tab, a tab name or a named range."""
-    has_position = ":" in range_notation or any(c.isdigit() for c in range_notation)
-    return has_position and _A1_RE.fullmatch(range_notation.strip()) is not None
+    return _A1_RE.fullmatch(range_notation.strip()) is not None
 
 
 def _column_names(header: list[Any], width: int) -> list[str]:
