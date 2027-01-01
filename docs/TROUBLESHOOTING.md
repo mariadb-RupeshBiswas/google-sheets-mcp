@@ -95,7 +95,7 @@ https://docs.google.com/spreadsheets/d/THIS_IS_THE_ID/edit
 
 ### `RuntimeError: Google Sheets API rate limit exceeded`
 
-**Cause:** Too many requests in a short period. The server already waited and tried four times.
+**Cause:** Too many requests in a short period. The server already waited and tried again for up to 20 seconds.
 
 **Fix:** Wait a minute and try again. If this happens frequently, use `batch_read_ranges`, which reads many ranges in one request.
 

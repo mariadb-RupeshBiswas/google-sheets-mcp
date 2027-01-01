@@ -18,6 +18,9 @@ from g_sheet_mcp.sheets import (
 )
 from tests.conftest import SAMPLE_SPREADSHEET_ID, SAMPLE_SPREADSHEET_URL
 
+# retries use the fake clock instead of waiting
+pytestmark = pytest.mark.usefixtures("clock")
+
 
 class TestSpreadsheetIdFromUrl:
     def test_full_url(self):

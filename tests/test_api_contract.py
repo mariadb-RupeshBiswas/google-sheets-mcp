@@ -95,9 +95,8 @@ def values(*rows: list) -> tuple[dict, str]:
 
 
 @pytest.fixture()
-def api(monkeypatch):
-    """Return (client, http) for a list of canned answers; retries do not wait."""
-    monkeypatch.setattr("time.sleep", lambda _seconds: None)
+def api(clock):
+    """Return (client, http) for a list of canned answers."""
 
     def make(*answers):
         http = HttpMockSequence(list(answers))
@@ -144,6 +143,11 @@ class TestTabFromLink:
         client.read_range(LINK, "Summary!A1:B2")
         assert path(http, 0).endswith("/values/Summary%21A1%3AB2")
 
+    def test_fragment_wins_when_a_link_names_two_tabs(self, api):
+        client, http = api(ok(INFO), values(["a"]))
+        client.read_sheet(LINK.replace("?gid=222", "?gid=0"))
+        assert "Bob%27%27s%20data" in path(http, 1)
+
     def test_named_range_is_left_alone(self, api):
         client, http = api(values(["a"]))
         client.read_range(LINK, "TaxRate")
@@ -187,6 +191,15 @@ class TestRecords:
         assert result.records == [
             {"Name": "x", "Total": 1, "column_C": 2, "Total_2": 3, "column_E": 4}
         ]
+
+    def test_made_up_name_never_takes_a_real_one(self, api):
+        client, _ = api(values(["A", "A", "A_2", "", "column_D"], [1, 2, 3, 4, 5]))
+        result = client.read_sheet_as_records(SHEET_ID, "Bob's data")
+        assert result.records == [{"A": 1, "A_3": 2, "A_2": 3, "column_D_2": 4, "column_D": 5}]
+
+    def test_tab_title_with_an_exclamation_mark(self, api):
+        client, _ = api(ok({"range": "'Hi! there'!A1:B2", "values": [["n"], [1]]}))
+        assert client.read_sheet_as_records(SHEET_ID, "Hi! there").sheet_title == "Hi! there"
 
     def test_header_below_a_title_row(self, api):
         client, _ = api(values(["Report"], [], ["Name", "Age"], ["Ann", 30]))
@@ -291,11 +304,54 @@ class TestErrors:
         assert client.read_range(SHEET_ID, "Summary!A1").values == [["a"]]
         assert len(http.request_sequence) == 3
 
-    def test_quota_error_is_not_called_access_denied(self, api):
-        answer = error(403, "Quota exceeded for quota metric", "rateLimitExceeded")
-        client, _ = api(*[answer] * 4)
+    @pytest.mark.parametrize("message", ["Quota exceeded for quota metric", "Rate Limit Exceeded"])
+    def test_quota_error_is_not_called_access_denied(self, api, clock, message):
+        client, http = api(*[error(403, message, "rateLimitExceeded")] * 9)
         with pytest.raises(RuntimeError, match="rate limit"):
             client.read_range(SHEET_ID, "Summary!A1")
+        assert len(http.request_sequence) > 1
+        assert clock.seconds <= 20
+
+    def test_hanging_connection_is_not_tried_again(self, api):
+        client, http = api()
+        calls = []
+
+        def hang(*args, **kwargs):
+            calls.append(args)
+            raise TimeoutError("timed out")
+
+        http.request = hang
+        with pytest.raises(TimeoutError):
+            client.read_range(SHEET_ID, "Summary!A1")
+        assert len(calls) == 1
+
+    def test_cut_connection_is_tried_again(self, api):
+        client, http = api(values(["a"]))
+        request = http.request
+        calls = []
+
+        def cut_once(*args, **kwargs):
+            calls.append(args)
+            if len(calls) == 1:
+                raise ConnectionResetError("Connection reset by peer")
+            return request(*args, **kwargs)
+
+        http.request = cut_once
+        assert client.read_range(SHEET_ID, "Summary!A1").values == [["a"]]
+        assert len(calls) == 2
+
+    def test_slow_refusal_is_not_tried_again(self, api, clock):
+        client, http = api(error(503, "Deadline exceeded"), values(["a"]))
+        request = http.request
+
+        def slow(*args, **kwargs):
+            clock.seconds += 50
+            return request(*args, **kwargs)
+
+        http.request = slow
+        with pytest.raises(RuntimeError, match="server error"):
+            client.read_range(SHEET_ID, "Summary!A1")
+        assert clock.seconds == 50
 
     def test_access_denied_repeats_what_google_said(self, api):
         client, _ = api(error(403, "The caller does not have permission", "forbidden"))
@@ -328,6 +384,8 @@ class TestErrors:
         ({"startColumnIndex": 1, "endColumnIndex": 3}, "!B:C"),
         ({"startRowIndex": 1, "startColumnIndex": 0, "endColumnIndex": 2}, "!A2:B"),
         ({"startRowIndex": 1, "endRowIndex": 5}, "!2:5"),
+        ({"startRowIndex": 2, "endRowIndex": 9, "startColumnIndex": 1}, "!B3:9"),
+        ({"startRowIndex": 2}, ""),
         ({}, ""),
     ],
 )
@@ -343,6 +401,8 @@ def test_grid_range_as_a1(grid, expected):
         ("A:C", True),
         ("2:5", True),
         ("Q1", True),
+        ("R1C1:R2C2", True),
+        ("r2c3", True),
         ("Sheet1!A1", False),
         ("2027", False),
         ("TaxRate", False),

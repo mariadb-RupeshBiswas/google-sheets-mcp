@@ -20,7 +20,7 @@
 - A range without a tab name now reads the tab in the pasted link. It silently read the first tab
 - `read_sheet_as_records` no longer loses columns: repeated names get `_2`, blank names become `column_<letter>`, cells beyond the header are kept
 - Search no longer fails when the spreadsheet has a chart or connected-data tab
-- Rate limits and server errors are retried with growing pauses. A used-up quota is no longer reported as "Access denied", and real access errors repeat what Google said
+- Rate limits, server errors and cut connections are retried with growing pauses, for up to 20 seconds. A used-up quota is no longer reported as "Access denied", and real access errors repeat what Google said
 - A link to an Excel file now says so and how to convert it
 - `__version__` matches the package version again
 

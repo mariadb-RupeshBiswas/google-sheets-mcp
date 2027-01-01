@@ -10,6 +10,7 @@ from __future__ import annotations
 import logging
 import re
 import threading
+import time
 from typing import Any, NoReturn
 
 import google.auth.credentials
@@ -36,9 +37,12 @@ logger = logging.getLogger(__name__)
 _SPREADSHEET_ID_RE = re.compile(r"/spreadsheets/d/([a-zA-Z0-9_-]+)")
 
 _GID_RE = re.compile(r"[?#&]gid=(\d+)")
-# a cell (B3) or two ends (A1:C9, A:C, 2:5); a bare word or number is a tab or named range
+# a cell (B3, R1C1) or two ends (A1:C9, A:C, 2:5); a bare word or number is a tab or named range
 _A1_RE = re.compile(
-    r"\$?[A-Za-z]{1,3}\$?\d+|\$?[A-Za-z]{0,3}\$?\d*:\$?[A-Za-z]{0,3}\$?\d*"
+    r"\$?[A-Z]{1,3}\$?\d+"
+    r"|\$?[A-Z]{0,3}\$?\d*:\$?[A-Z]{0,3}\$?\d*"
+    r"|R\d+C\d+(:R\d+C\d+)?",
+    re.IGNORECASE,
 )
 
 _VALID_RENDER_OPTIONS = frozenset({"FORMATTED_VALUE", "UNFORMATTED_VALUE", "FORMULA"})
@@ -84,7 +88,7 @@ def _a1_range(sheet_title: str, grid: dict[str, int]) -> str:
     start = [grid.get("startRowIndex", 0) + 1, grid.get("startColumnIndex", 0) + 1]
     last_row, last_col = grid.get("endRowIndex"), grid.get("endColumnIndex")
     tab = _quote_sheet(sheet_title)
-    if last_row is None and last_col is None and start == [1, 1]:
+    if last_row is None and last_col is None:
         return tab
     if last_row is None and start[0] == 1 and last_col is not None:
         return f"{tab}!{_col_to_letter(start[1])}:{_col_to_letter(last_col)}"
@@ -102,12 +106,14 @@ def _is_plain_a1(range_notation: str) -> bool:
 
 def _column_names(header: list[Any], width: int) -> list[str]:
     """One distinct name per column, so no column can overwrite another one."""
+    real = {str(h) for h in header}
     names: list[str] = []
     for i in range(width):
         text = str(header[i]) if i < len(header) else ""
         base = text if text.strip() else f"column_{_col_to_letter(i + 1)}"
         name, n = base, 2
-        while name in names:
+        # a made-up name must not take the name of a real column either
+        while name in names or (name != text and name in real):
             name, n = f"{base}_{n}", n + 1
         names.append(name)
     return names
@@ -150,7 +156,7 @@ def _sheet_title_from_range(range_notation: str) -> str:
     """Extract the sheet title from an API-returned A1 range string."""
     if "!" not in range_notation:
         return ""
-    prefix = range_notation.split("!", 1)[0]
+    prefix = range_notation.rsplit("!", 1)[0]
     if prefix.startswith("'") and prefix.endswith("'"):
         return prefix[1:-1].replace("''", "'")
     return prefix
@@ -247,14 +253,16 @@ class SheetsClient:
     def _tab_title(self, spreadsheet_id: str) -> str:
         """Title of the tab a link points at (gid), else of the first visible grid tab."""
         info = self.get_spreadsheet_info(spreadsheet_id)
-        gid = _GID_RE.search(spreadsheet_id)
-        if gid is None:
+        gids = _GID_RE.findall(spreadsheet_id)
+        if not gids:
             grids = [s for s in info.sheets if s.sheet_type == "GRID"]
             if not grids:
                 raise LookupError("This spreadsheet has no tab with cells.")
             return next((s.title for s in grids if not s.hidden), grids[0].title)
+        # the browser keeps the open tab in the #fragment, which comes last
+        gid = gids[-1]
         for tab in info.sheets:
-            if tab.sheet_id == int(gid.group(1)):
+            if tab.sheet_id == int(gid):
                 if tab.sheet_type != "GRID":
                     raise ValueError(
                         f"Tab '{tab.title}' is of type {tab.sheet_type} and has no cells to read."
@@ -262,7 +270,7 @@ class SheetsClient:
                 return tab.title
         available = ", ".join(f"'{s.title}'" for s in info.sheets)
         raise LookupError(
-            f"The tab in this link (gid={gid.group(1)}) no longer exists. Available tabs: {available}"
+            f"The tab in this link (gid={gid}) no longer exists. Available tabs: {available}"
         )
 
     def _with_tab(self, spreadsheet_id: str, ranges: list[str]) -> list[str]:
@@ -662,20 +670,40 @@ class SheetsClient:
 
 
 def _execute(request: Any, spreadsheet_id: str) -> dict[str, Any]:
-    """Run one API request.  Google's client waits and retries rate limits and server errors."""
-    try:
-        result: dict[str, Any] = request.execute(num_retries=3)
-    except HttpError as exc:
-        _raise_friendly(exc, spreadsheet_id)
-    return result
+    """Run one API request, and try again when Google refuses for the moment.
+
+    The client library's own retries also repeat a connection that hangs, four times 60
+    seconds.  MCP clients give up sooner, so only quick failures are repeated, for 20 seconds.
+    """
+    give_up = time.monotonic() + 20
+    pause = 1.0
+    while True:
+        try:
+            result: dict[str, Any] = request.execute()
+            return result
+        except HttpError as exc:
+            temporary = exc.resp.status >= 500 or _is_rate_limit(exc)
+            if not temporary or time.monotonic() + pause > give_up:
+                _raise_friendly(exc, spreadsheet_id)
+        except ConnectionError:
+            if time.monotonic() + pause > give_up:
+                raise
+        time.sleep(pause)
+        pause *= 2
+
+
+def _is_rate_limit(exc: HttpError) -> bool:
+    """True for 429, and for the 403 that Google sends for a used-up quota."""
+    reason = (exc.reason or "").lower()
+    refused = exc.resp.status == 403 and ("quota" in reason or "rate limit" in reason)
+    return exc.resp.status == 429 or refused
 
 
 def _raise_friendly(exc: HttpError, spreadsheet_id: str) -> NoReturn:
     """Re-raise HttpError with a human-friendly message."""
     status = exc.resp.status
     reason = exc.reason or "no reason given"
-    # a used-up quota can also arrive as 403
-    if status == 429 or (status == 403 and "quota" in reason.lower()):
+    if _is_rate_limit(exc):
         raise RuntimeError(
             "Google Sheets API rate limit exceeded, also after retries. Wait a minute and try again."
         ) from exc
